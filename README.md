@@ -18,6 +18,20 @@
 
 > GitHub Actions 같은 해외 서버에서는 쇼핑몰 방화벽이 접속을 막습니다(2026-11 확인). 한국 집 인터넷에서 돌려야 합니다.
 
+**안드로이드 폰 (Termux)**: 안 쓰는 폰을 충전기에 꽂아 와이파이에 연결해 두고 돌립니다.
+
+1. [F-Droid](https://f-droid.org/packages/com.termux/) 에서 **Termux** 설치 (Play 스토어 판은 오래돼서 안 됩니다)
+2. 폰을 다시 켰을 때 자동으로 시작하려면 F-Droid 에서 **Termux:Boot** 도 설치하고 한 번 열어 두기
+3. Termux 를 열고 아래 한 줄 붙여 넣기 → 토픽 이름 입력
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/grandaise/bnkr-monitor/main/android/install.sh | bash
+```
+
+4. 설정 → 앱 → Termux → 배터리 → **제한 없음(최적화 안 함)** 으로 바꾸기
+
+확인 기록: `tail ~/bnkr-monitor/monitor.log` · 끄기: `pkill -f bnkr-monitor/loop; termux-wake-unlock`
+
 **Windows**: PowerShell 을 열고 아래 한 줄을 붙여 넣으세요. Python 이 없으면 함께 설치하고,
 토픽 이름을 물어본 뒤 작업 스케줄러에 10분 간격으로 등록하고 바로 한 번 확인합니다.
 
