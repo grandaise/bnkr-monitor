@@ -73,12 +73,17 @@ def text_of(el) -> str:
     return el.get_text(" ", strip=True) if el else ""
 
 
+LAST_HTML = ""
+
+
 def fetch(session: requests.Session, url: str) -> str:
+    global LAST_HTML
     last: Exception | None = None
     for attempt in range(3):
         try:
             r = session.get(url, headers=HEADERS, timeout=25)
             body = r.text
+            LAST_HTML = body
             if "Request Rejected" in body[:2000] or "requested URL was rejected" in body[:2000]:
                 raise Blocked(f"방화벽 차단 (HTTP {r.status_code})")
             r.raise_for_status()
@@ -208,11 +213,13 @@ def main() -> int:
     try:
         items = scrape()
         if not items:
-            raise RuntimeError("목록에서 상품을 하나도 찾지 못했습니다 (페이지 구조가 바뀌었을 수 있음)")
+            raise RuntimeError("목록에서 상품을 하나도 찾지 못했습니다 (페이지 구조가 바뀌었을 수 있음)"
+                               f" | 페이지 앞부분: {re.sub(r'\s+', ' ', LAST_HTML[:300])}")
     except Exception as e:
         fails += 1
         print(f"실패 {fails}회 연속: {e}", file=sys.stderr)
         state["consecutive_failures"] = fails
+        state["last_error"] = f"{now_kst()} {type(e).__name__}: {e}"[:500]
         if fails == FAIL_ALERT_THRESHOLD:
             notify("⚠️ 반다이몰 모니터 오류", f"{fails}회 연속으로 목록을 확인하지 못했습니다.\n{e}",
                    click=TARGET_URL, tags=["warning"], priority=4)
