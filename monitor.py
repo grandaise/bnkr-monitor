@@ -3,10 +3,10 @@
 품절 → 구매 가능으로 바뀐 상품, 새로 올라온 상품을 ntfy 로 알린다.
 
 환경 변수
-  NTFY_TOPIC   (필수) 알림 받을 ntfy 토픽 이름
+  NTFY_TOPIC   (필수) 알림 받을 ntfy 토픽 이름. 없으면 같은 폴더의 ntfy_topic.txt 를 읽는다
   NTFY_SERVER  (선택) 기본 https://ntfy.sh
   NTFY_TOKEN   (선택) 보호된 토픽을 쓸 때 액세스 토큰
-  STATE_FILE   (선택) 기본 state.json
+  STATE_FILE   (선택) 기본 이 파일과 같은 폴더의 state.json
   TARGET_URL   (선택) 기본 https://www.bnkrmall.co.kr/premium/p_category.do
   DRY_RUN=1    (선택) 알림을 보내지 않고 내용만 출력
 
@@ -29,9 +29,12 @@ from bs4 import BeautifulSoup
 KST = timezone(timedelta(hours=9))
 SITE = "https://www.bnkrmall.co.kr"
 TARGET_URL = os.environ.get("TARGET_URL", f"{SITE}/premium/p_category.do")
-STATE_FILE = Path(os.environ.get("STATE_FILE", "state.json"))
+HERE = Path(__file__).resolve().parent
+STATE_FILE = Path(os.environ.get("STATE_FILE", HERE / "state.json"))
 NTFY_SERVER = os.environ.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
-NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
+NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "").strip() or (
+    (HERE / "ntfy_topic.txt").read_text(encoding="utf-8").strip() if (HERE / "ntfy_topic.txt").exists() else ""
+)
 NTFY_TOKEN = os.environ.get("NTFY_TOKEN", "").strip()
 DRY_RUN = os.environ.get("DRY_RUN") == "1"
 
