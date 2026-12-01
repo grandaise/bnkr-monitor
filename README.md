@@ -1,10 +1,16 @@
 # 반다이몰 재입고·신상품 알림
 
-[반다이남코코리아몰 프리미엄 반다이 목록](https://www.bnkrmall.co.kr/premium/p_category.do)을 주기적으로 확인해서
-아래 두 가지가 생기면 휴대폰 [ntfy](https://ntfy.sh) 앱으로 푸시를 보냅니다.
+반다이남코코리아몰 목록을 주기적으로 확인해서 휴대폰 [ntfy](https://ntfy.sh) 앱으로 푸시를 보냅니다.
 
-- 🟢 **재입고**: 목록에서 품절(SOLD OUT·품절·판매종료)이던 상품이 구매 가능 상태로 바뀜
-- 🆕 **신상품**: 목록에 처음 보는 상품이 올라옴
+| 목록 | 알림 |
+|---|---|
+| [프리미엄 반다이](https://www.bnkrmall.co.kr/premium/p_category.do) | 🟢 재입고, 🆕 신상품 |
+| 건프라 카테고리, RG 필터 (`chkbrand=181`) | 🟢 재입고 (품절 → 판매중) |
+
+- 🟢 **재입고**: 품절(SOLD OUT·품절·판매종료)이던 상품이 구매 가능 상태로 바뀜. 품절이라 목록에서 숨겨졌다가 다시 나타난 상품도 포함
+- 🆕 **신상품**: 프리미엄 목록에 처음 보는 상품이 올라옴
+
+목록을 더하거나 빼려면 `monitor.py` 맨 위의 `TARGETS` 를 고치면 됩니다.
 
 알림을 누르면 해당 상품 페이지가 열리고, 상품 이미지도 함께 붙습니다.
 
@@ -29,6 +35,8 @@ curl -fsSL https://raw.githubusercontent.com/grandaise/bnkr-monitor/main/android
 ```
 
 4. 설정 → 앱 → Termux → 배터리 → **제한 없음(최적화 안 함)** 으로 바꾸기
+
+업데이트: `curl -fsSL https://raw.githubusercontent.com/grandaise/bnkr-monitor/main/monitor.py -o ~/bnkr-monitor/monitor.py` (다음 확인부터 바로 적용)
 
 확인 기록: `tail ~/bnkr-monitor/monitor.log` · 끄기: `pkill -f bnkr-monitor/loop; termux-wake-unlock`
 

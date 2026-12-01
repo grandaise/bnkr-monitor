@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""반다이남코코리아몰 프리미엄 반다이 목록을 확인해서
-품절 → 구매 가능으로 바뀐 상품, 새로 올라온 상품을 ntfy 로 알린다.
+"""반다이남코코리아몰 상품 목록 여러 개를 확인해서
+품절 → 구매 가능으로 바뀐 상품(과 프리미엄 반다이의 새 상품)을 ntfy 로 알린다.
+
+지켜보는 목록은 아래 TARGETS 에 있다.
+  premium : 프리미엄 반다이 전체. 재입고 + 신상품 알림
+  rg      : 건프라 카테고리에서 RG 필터(chkbrand=181)만. 재입고(판매중으로 바뀜) 알림
 
 환경 변수
   NTFY_TOPIC   (필수) 알림 받을 ntfy 토픽 이름. 없으면 같은 폴더의 ntfy_topic.txt 를 읽는다
   NTFY_SERVER  (선택) 기본 https://ntfy.sh
   NTFY_TOKEN   (선택) 보호된 토픽을 쓸 때 액세스 토큰
   STATE_FILE   (선택) 기본 이 파일과 같은 폴더의 state.json
-  TARGET_URL   (선택) 기본 https://www.bnkrmall.co.kr/premium/p_category.do
   DRY_RUN=1    (선택) 알림을 보내지 않고 내용만 출력
 
-처음 실행할 때는 현재 목록을 저장만 하고 "모니터 시작" 알림 한 번만 보낸다.
+목록마다 처음 확인할 때는 현재 상태를 저장만 하고 알림을 보내지 않는다.
 """
 from __future__ import annotations
 
@@ -21,14 +24,34 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urljoin, urlparse, parse_qs
+from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
 
 import requests
 from bs4 import BeautifulSoup
 
 KST = timezone(timedelta(hours=9))
 SITE = "https://www.bnkrmall.co.kr"
-TARGET_URL = os.environ.get("TARGET_URL", f"{SITE}/premium/p_category.do")
+
+# key: state.json 에 저장할 이름, label: 알림에 붙는 이름, new_items: 처음 보는 상품도 알릴지
+TARGETS = [
+    {
+        "key": "premium",
+        "label": "프리미엄 반다이",
+        "url": f"{SITE}/premium/p_category.do",
+        "new_items": True,
+    },
+    {
+        "key": "rg",
+        "label": "건프라 RG",
+        "url": (
+            f"{SITE}/goods/category.do?cate=1576&pview=&psort=&cateName=%EA%B1%B4%ED%94%84%EB%9D%BC&page=1"
+            "&sale=&soldout=Y&reserved=&rowprice=&highprice=&chkbrand=181&chkseries=&brandIdx=&seriesIdx="
+            "&drawCnt=0&drawIdx=&brandCnt=26&seriesCnt=63&realdrawCnt=0&age=&etc=&endGoods=Y&soon="
+        ),
+        "new_items": False,
+    },
+]
+
 HERE = Path(__file__).resolve().parent
 STATE_FILE = Path(os.environ.get("STATE_FILE", HERE / "state.json"))
 NTFY_SERVER = os.environ.get("NTFY_SERVER", "https://ntfy.sh").rstrip("/")
@@ -57,6 +80,10 @@ PRICE_RE = re.compile(r"\d[\d,]*")
 MAX_PAGES = 30
 # 이만큼 연속으로 실패하면 한 번 경고 알림을 보낸다 (10분 간격이면 약 1시간).
 FAIL_ALERT_THRESHOLD = 6
+# 목록에서 빠진 상품을 이 기간 동안 기억한다.
+FORGET_AFTER = timedelta(days=30)
+
+LAST_HTML = ""
 
 
 class Blocked(Exception):
@@ -74,9 +101,6 @@ def is_sold_out(status: str) -> bool:
 
 def text_of(el) -> str:
     return el.get_text(" ", strip=True) if el else ""
-
-
-LAST_HTML = ""
 
 
 def fetch(session: requests.Session, url: str) -> str:
@@ -100,49 +124,61 @@ def fetch(session: requests.Session, url: str) -> str:
 
 
 def page_url(base: str, page: int) -> str:
-    sep = "&" if "?" in base else "?"
-    return f"{base}{sep}page={page}" if page > 1 else base
+    u = urlparse(base)
+    q = [(k, v) for k, v in parse_qsl(u.query, keep_blank_values=True) if k != "page"]
+    if page > 1 or "page=" in u.query:
+        q.append(("page", str(page)))
+    return urlunparse(u._replace(query=urlencode(q)))
+
+
+def _image(el) -> str:
+    img = ""
+    styled = el.select_one("div.area[style], .img_box[style], [style*='background']")
+    if styled and (bm := BG_URL_RE.search(styled.get("style", ""))):
+        img = bm.group(1)
+    elif (im := el.select_one("img[src]")) is not None:
+        img = im.get("src", "")
+    return "https:" + img if img.startswith("//") else img
 
 
 def parse_items(html: str, base_url: str) -> list[dict]:
     """목록 HTML 에서 상품을 꺼낸다.
 
-    프리미엄 목록은 <div class="list"><a href="...gno=..."> 안에
-    p.name(상품명), p.price(가격), div.info_area p.text(상태), div.area(이미지)가 있다.
-    구조가 조금 바뀌어도 gno 링크만 있으면 잡히도록 넓게 찾는다.
+    프리미엄 목록: <div class="list"><a href="...gno=..."> 안에 p.name, p.price, div.info_area p.text, div.area
+    카테고리 목록: <div class="product-wrap"><li> 안에 a(gno 링크), h5(이름), div.price, div.thumb-dim(상태), div.img_box
+    구조가 조금 바뀌어도 gno 링크만 있으면 잡히도록, 상품 하나를 감싸는 요소를 넓게 찾는다.
     """
     soup = BeautifulSoup(html, "html.parser")
+    boxes = soup.select("div.product-wrap li") or soup.select("div.list a[href]")
+    if not boxes:
+        boxes = [a.find_parent("li") or a for a in soup.select("a[href*='gno=']")]
+
     items: dict[str, dict] = {}
-    anchors = soup.select("div.list a[href]") or soup.select("a[href*='gno=']")
-    for a in anchors:
-        href = a.get("href", "")
-        onclick = a.get("onclick", "")
-        m = GNO_RE.search(href) or GNO_RE.search(onclick)
-        if not m:
+    for box in boxes:
+        links = [box] if box.name == "a" else box.select("a[href], a[onclick]")
+        gno, href = None, ""
+        for a in links:
+            m = GNO_RE.search(a.get("href", "")) or GNO_RE.search(a.get("onclick", ""))
+            if m:
+                gno, href = m.group(1), a.get("href", "")
+                break
+        if not gno or gno in items:
             continue
-        gno = m.group(1)
-        name = text_of(a.select_one("p.name")) or text_of(a.select_one(".name")) or a.get("title", "") or text_of(a)
+        name = (
+            text_of(box.select_one("p.name")) or text_of(box.select_one("h5"))
+            or text_of(box.select_one(".name")) or box.get("title", "") or text_of(box)
+        )
         if not name:
             continue
         status = (
-            text_of(a.select_one("div.info_area p.text"))
-            or text_of(a.select_one(".info_area"))
-            or text_of(a.select_one(".thumb-dim"))
-            or text_of(a.select_one(".soldout, .sold_out, .soldOut"))
+            text_of(box.select_one("div.info_area p.text"))
+            or text_of(box.select_one(".thumb-dim"))
+            or text_of(box.select_one(".info_area"))
+            or text_of(box.select_one(".soldout, .sold_out, .soldOut"))
         )
-        price_txt = text_of(a.select_one("p.price")) or text_of(a.select_one(".price"))
-        pm = PRICE_RE.search(price_txt)
-        img = ""
-        area = a.select_one("div.area[style], .img_box[style], [style*='background']")
-        if area and (bm := BG_URL_RE.search(area.get("style", ""))):
-            img = bm.group(1)
-        elif (im := a.select_one("img[src]")) is not None:
-            img = im.get("src", "")
-        if img.startswith("//"):
-            img = "https:" + img
-        link = urljoin(base_url, href) if href and not href.lower().startswith("javascript") else f"{SITE}/goods/detail.do?gno={gno}"
-        if gno in items:  # 같은 상품이 두 번 나오면 정보가 더 많은 쪽을 남긴다
-            continue
+        pm = PRICE_RE.search(text_of(box.select_one("p.price")) or text_of(box.select_one(".price")))
+        link = urljoin(base_url, href) if href and not href.lower().startswith("javascript") \
+            else f"{SITE}/goods/detail.do?gno={gno}"
         items[gno] = {
             "gno": gno,
             "name": re.sub(r"\s+", " ", name).strip(),
@@ -150,25 +186,26 @@ def parse_items(html: str, base_url: str) -> list[dict]:
             "sold_out": is_sold_out(status),
             "price": int(pm.group(0).replace(",", "")) if pm else None,
             "url": link,
-            "image": img,
+            "image": _image(box),
         }
     return list(items.values())
 
 
-def scrape() -> list[dict]:
-    session = requests.Session()
-    first = fetch(session, TARGET_URL)
-    items = parse_items(first, TARGET_URL)
-    pages = [int(p) for p in PAGE_LINK_RE.findall(first)]
-    last_page = min(max(pages, default=1), MAX_PAGES)
+def scrape(session: requests.Session, url: str) -> list[dict]:
+    first = fetch(session, url)
+    items = parse_items(first, url)
+    last_page = min(max((int(p) for p in PAGE_LINK_RE.findall(first)), default=1), MAX_PAGES)
     seen = {i["gno"] for i in items}
     for p in range(2, last_page + 1):
         time.sleep(1.5)
-        more = [i for i in parse_items(fetch(session, page_url(TARGET_URL, p)), TARGET_URL) if i["gno"] not in seen]
+        more = [i for i in parse_items(fetch(session, page_url(url, p)), url) if i["gno"] not in seen]
         if not more:
             break
         seen.update(i["gno"] for i in more)
         items.extend(more)
+    if not items:
+        snippet = re.sub(r"\s+", " ", LAST_HTML[:300])
+        raise RuntimeError(f"목록에서 상품을 하나도 찾지 못했습니다 (페이지 구조가 바뀌었을 수 있음) | 페이지 앞부분: {snippet}")
     return items
 
 
@@ -196,12 +233,54 @@ def fmt_price(p: int | None) -> str:
 
 def load_state() -> dict:
     if STATE_FILE.exists():
-        return json.loads(STATE_FILE.read_text(encoding="utf-8"))
-    return {}
+        state = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    else:
+        state = {}
+    # 예전 형식(프리미엄 목록 하나만 items 에 저장)을 옮긴다.
+    if "items" in state:
+        state.setdefault("targets", {})["premium"] = {"items": state.pop("items")}
+    state.setdefault("targets", {})
+    return state
 
 
 def save_state(state: dict) -> None:
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def diff_target(target: dict, old: dict[str, dict], items: list[dict]):
+    """새 상태와 알릴 상품(재입고, 신상품)을 돌려준다."""
+    first_run = not old
+    now = now_kst()
+    new_items, restocked = [], []
+    current: dict[str, dict] = {}
+    for it in items:
+        prev = old.get(it["gno"])
+        rec = {k: it[k] for k in ("name", "status", "sold_out", "price", "url", "image")}
+        rec["first_seen"] = prev.get("first_seen", now) if prev else now
+        current[it["gno"]] = rec
+        if first_run:
+            continue
+        if prev is None:
+            if target["new_items"]:
+                new_items.append(it)
+            elif not it["sold_out"]:
+                # 카테고리 목록은 품절 상품을 숨길 수 있어서, 처음 보는 판매중 상품도 '판매중으로 바뀜'으로 본다.
+                restocked.append(it)
+        elif prev.get("sold_out") and not it["sold_out"]:
+            restocked.append(it)
+
+    # 목록에서 빠진 상품은 품절로 보고 30일 동안 기억한다.
+    # 그래야 품절이라 숨겨졌다가 다시 나타날 때 재입고로 알리고, 신상품으로 잘못 알리지 않는다.
+    cutoff = (datetime.now(KST) - FORGET_AFTER).strftime("%Y-%m-%d %H:%M")
+    for gno, rec in old.items():
+        if gno in current:
+            continue
+        rec = dict(rec)
+        rec.setdefault("gone_since", now)
+        rec["sold_out"] = True
+        if rec["gone_since"] >= cutoff:
+            current[gno] = rec
+    return current, new_items, restocked, first_run
 
 
 def main() -> int:
@@ -210,75 +289,70 @@ def main() -> int:
         return 2
 
     state = load_state()
-    old: dict[str, dict] = state.get("items", {})
     fails = int(state.get("consecutive_failures", 0))
+    session = requests.Session()
 
-    try:
-        items = scrape()
-        if not items:
-            raise RuntimeError("목록에서 상품을 하나도 찾지 못했습니다 (페이지 구조가 바뀌었을 수 있음)"
-                               f" | 페이지 앞부분: {re.sub(r'\s+', ' ', LAST_HTML[:300])}")
-    except Exception as e:
+    results = {}
+    errors = []
+    for t in TARGETS:
+        try:
+            results[t["key"]] = scrape(session, t["url"])
+        except Exception as e:
+            errors.append(f"[{t['label']}] {type(e).__name__}: {e}")
+            if isinstance(e, Blocked):
+                break  # 차단되면 다른 목록도 막히니 더 두드리지 않는다
+        time.sleep(1.5)
+
+    if errors:
         fails += 1
-        print(f"실패 {fails}회 연속: {e}", file=sys.stderr)
+        msg = " / ".join(errors)
+        print(f"실패 {fails}회 연속: {msg}", file=sys.stderr)
         state["consecutive_failures"] = fails
-        state["last_error"] = f"{now_kst()} {type(e).__name__}: {e}"[:500]
+        state["last_error"] = f"{now_kst()} {msg}"[:500]
         if fails == FAIL_ALERT_THRESHOLD:
-            notify("⚠️ 반다이몰 모니터 오류", f"{fails}회 연속으로 목록을 확인하지 못했습니다.\n{e}",
-                   click=TARGET_URL, tags=["warning"], priority=4)
-        save_state(state)
-        return 1
+            notify("⚠️ 반다이몰 모니터 오류", f"{fails}회 연속으로 목록을 확인하지 못했습니다.\n{msg[:300]}",
+                   click=TARGETS[0]["url"], tags=["warning"], priority=4)
+    else:
+        if fails >= FAIL_ALERT_THRESHOLD:
+            notify("✅ 반다이몰 모니터 복구", "다시 목록을 확인하고 있습니다.", tags=["white_check_mark"], priority=2)
+        state["consecutive_failures"] = 0
+        state.pop("last_error", None)
 
-    if fails >= FAIL_ALERT_THRESHOLD:
-        notify("✅ 반다이몰 모니터 복구", "다시 목록을 확인하고 있습니다.", tags=["white_check_mark"], priority=2)
-
-    first_run = not old
-    new_items, restocked = [], []
-    current: dict[str, dict] = {}
-    for it in items:
-        prev = old.get(it["gno"])
-        rec = {k: it[k] for k in ("name", "status", "sold_out", "price", "url", "image")}
-        rec["first_seen"] = prev.get("first_seen") if prev else now_kst()
-        current[it["gno"]] = rec
-        if first_run:
+    started = []
+    summary = []
+    for t in TARGETS:
+        if t["key"] not in results:
             continue
-        if prev is None:
-            new_items.append(it)
-        elif prev.get("sold_out") and not it["sold_out"]:
-            restocked.append(it)
+        items = results[t["key"]]
+        old = state["targets"].get(t["key"], {}).get("items", {})
+        current, new_items, restocked, first_run = diff_target(t, old, items)
+        state["targets"][t["key"]] = {"items": current}
+        if first_run:
+            started.append(f"{t['label']} {len(items)}개")
+        for it in restocked:
+            notify(f"🟢 재입고: {it['name']}",
+                   " · ".join(x for x in (t["label"], it["status"] or "판매중", fmt_price(it["price"])) if x),
+                   click=it["url"], image=it["image"] or None, tags=["green_circle"], priority=5)
+        for it in new_items:
+            notify(f"🆕 신상품: {it['name']}",
+                   " · ".join(x for x in (t["label"], it["status"], fmt_price(it["price"])) if x),
+                   click=it["url"], image=it["image"] or None, tags=["new"], priority=4)
+        summary.append(f"{t['label']} {len(items)}개(신상품 {len(new_items)}, 재입고 {len(restocked)})")
 
-    # 목록에서 잠깐 빠졌다 돌아온 상품을 신상품으로 다시 알리지 않도록, 사라진 상품도 30일은 기억한다.
-    cutoff = (datetime.now(KST) - timedelta(days=30)).strftime("%Y-%m-%d %H:%M")
-    for gno, rec in old.items():
-        if gno not in current:
-            rec.setdefault("gone_since", now_kst())
-            if rec["gone_since"] >= cutoff:
-                current[gno] = rec
-        else:
-            current[gno].pop("gone_since", None)
-
-    if first_run:
+    if started:
         notify("🔔 반다이몰 모니터 시작",
-               f"프리미엄 반다이 상품 {len(items)}개를 지켜보고 있습니다. "
-               "재입고되거나 새 상품이 올라오면 알려드릴게요.", click=TARGET_URL, tags=["bell"], priority=2)
+               "지켜보기 시작한 목록: " + ", ".join(started) + ". 재입고되거나 새 상품이 올라오면 알려드릴게요.",
+               click=TARGETS[0]["url"], tags=["bell"], priority=2)
 
-    for it in restocked:
-        notify(f"🟢 재입고: {it['name']}",
-               " · ".join(x for x in (it["status"] or "구매 가능", fmt_price(it["price"])) if x),
-               click=it["url"], image=it["image"] or None, tags=["green_circle"], priority=5)
-    for it in new_items:
-        notify(f"🆕 신상품: {it['name']}",
-               " · ".join(x for x in (it["status"], fmt_price(it["price"])) if x) or "새로 등록됨",
-               click=it["url"], image=it["image"] or None, tags=["new"], priority=4)
+    print(now_kst(), " / ".join(summary) or "확인한 목록 없음")
 
-    print(f"{now_kst()} 상품 {len(items)}개, 신상품 {len(new_items)}개, 재입고 {len(restocked)}개")
-
-    # 상태가 그대로면 파일을 건드리지 않아서 불필요한 커밋을 만들지 않는다.
-    # 다만 GitHub 가 60일 동안 커밋이 없는 저장소의 예약 실행을 끄기 때문에, 달이 바뀌면 한 번 기록한다.
-    new_state = {"items": current, "consecutive_failures": 0, "heartbeat": datetime.now(KST).strftime("%Y-%m")}
-    if new_state != {"items": old, "consecutive_failures": fails, "heartbeat": state.get("heartbeat")}:
-        save_state(new_state)
-    return 0
+    # 상태가 그대로면 파일을 건드리지 않는다. 달이 바뀌면 한 번 기록한다.
+    state["heartbeat"] = datetime.now(KST).strftime("%Y-%m")
+    before = STATE_FILE.read_text(encoding="utf-8") if STATE_FILE.exists() else ""
+    after = json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+    if before != after:
+        save_state(state)
+    return 1 if errors else 0
 
 
 if __name__ == "__main__":

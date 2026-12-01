@@ -2,3 +2,4 @@ __pycache__/
 .venv/
 ntfy_topic.txt
 monitor.log
+state.json
