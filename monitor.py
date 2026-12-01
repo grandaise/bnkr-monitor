@@ -3,7 +3,7 @@
 품절 → 구매 가능으로 바뀐 상품(과 프리미엄 반다이의 새 상품)을 ntfy 로 알린다.
 
 지켜보는 목록은 아래 TARGETS 에 있다.
-  premium : 프리미엄 반다이 전체. 재입고 + 신상품 알림
+  premium : 프리미엄 반다이에서 RG·HG 등급만. 재입고 + 신상품 알림
   rg      : 건프라 카테고리에서 RG 필터(chkbrand=181)만. 재입고(판매중으로 바뀜) 알림
 
 환경 변수
@@ -33,12 +33,14 @@ KST = timezone(timedelta(hours=9))
 SITE = "https://www.bnkrmall.co.kr"
 
 # key: state.json 에 저장할 이름, label: 알림에 붙는 이름, new_items: 처음 보는 상품도 알릴지
+# grades: 이 등급으로 시작하는 상품명만 알린다 (없으면 전부). 상태는 전부 저장한다.
 TARGETS = [
     {
         "key": "premium",
         "label": "프리미엄 반다이",
         "url": f"{SITE}/premium/p_category.do",
         "new_items": True,
+        "grades": ["RG", "HG"],
     },
     {
         "key": "rg",
@@ -247,6 +249,15 @@ def save_state(state: dict) -> None:
     STATE_FILE.write_text(json.dumps(state, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def grade_ok(target: dict, name: str) -> bool:
+    """상품명 맨 앞 등급 표기로 거른다. "HG 지라인 ...", "HGUC ...", "[프리미엄 반다이] RG ..." 모두 잡는다."""
+    grades = target.get("grades")
+    if not grades:
+        return True
+    n = re.sub(r"^(\[[^\]]*\]\s*)+", "", name.strip()).upper()
+    return any(re.match(rf"{g.upper()}[A-Z]*(?![A-Z0-9/])", n) for g in grades)
+
+
 def diff_target(target: dict, old: dict[str, dict], items: list[dict]):
     """새 상태와 알릴 상품(재입고, 신상품)을 돌려준다."""
     first_run = not old
@@ -280,6 +291,8 @@ def diff_target(target: dict, old: dict[str, dict], items: list[dict]):
         rec["sold_out"] = True
         if rec["gone_since"] >= cutoff:
             current[gno] = rec
+    new_items = [i for i in new_items if grade_ok(target, i["name"])]
+    restocked = [i for i in restocked if grade_ok(target, i["name"])]
     return current, new_items, restocked, first_run
 
 

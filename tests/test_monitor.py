@@ -87,9 +87,17 @@ class MonitorTest(unittest.TestCase):
         self.sent.clear()
         self.run_once()
         self.assertEqual(self.sent, [])
-        self.prem = prem_page(prem(111111, "MG 에이", "구매진행중", 50000), b, prem(333333, "PG 씨", "예약구매", 300000))
+        self.prem = prem_page(prem(111111, "MG 에이", "구매진행중", 50000), b, prem(333333, "PG 씨", "예약구매", 300000),
+                              prem(444444, "HGUC 디", "예약구매", 20000))
         self.run_once()
-        self.assertEqual(self.sent, ["🟢 재입고: MG 에이", "🆕 신상품: PG 씨"])
+        # 프리미엄은 RG·HG 만 알린다: MG 재입고, PG 신상품은 조용히 저장만
+        self.assertEqual(self.sent, ["🆕 신상품: HGUC 디"])
+        self.sent.clear()
+        self.prem = prem_page(prem(111111, "MG 에이", "구매진행중", 50000), prem(222222, "RG 비", "SOLD OUT", 40000))
+        self.run_once()
+        self.prem = prem_page(prem(222222, "RG 비", "구매진행중", 40000))
+        self.run_once()
+        self.assertEqual(self.sent, ["🟢 재입고: RG 비"])
 
     def test_category_flow(self):
         self.cat = {1: cat_page(cat(7001, "RG 일", "품절", 1), cat(7002, "RG 이", "", 1), pages=2),

@@ -4,7 +4,7 @@
 
 | 목록 | 알림 |
 |---|---|
-| [프리미엄 반다이](https://www.bnkrmall.co.kr/premium/p_category.do) | 🟢 재입고, 🆕 신상품 |
+| [프리미엄 반다이](https://www.bnkrmall.co.kr/premium/p_category.do), RG·HG 등급만 (HGUC·HGCE 등 포함) | 🟢 재입고, 🆕 신상품 |
 | 건프라 카테고리, RG 필터 (`chkbrand=181`) | 🟢 재입고 (품절 → 판매중) |
 
 - 🟢 **재입고**: 품절(SOLD OUT·품절·판매종료)이던 상품이 구매 가능 상태로 바뀜. 품절이라 목록에서 숨겨졌다가 다시 나타난 상품도 포함
