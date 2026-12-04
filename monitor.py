@@ -51,6 +51,8 @@ TARGETS = [
             "&drawCnt=0&drawIdx=&brandCnt=26&seriesCnt=63&realdrawCnt=0&age=&etc=&endGoods=Y&soon="
         ),
         "new_items": False,
+        # 카테고리 필터가 다른 제품을 섞어 보여 줄 때를 대비해 상품명으로도 한 번 더 거른다.
+        "grades": ["RG"],
     },
 ]
 
